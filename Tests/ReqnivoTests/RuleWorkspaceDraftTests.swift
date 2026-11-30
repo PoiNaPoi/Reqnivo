@@ -72,6 +72,33 @@ final class RuleWorkspaceDraftTests: XCTestCase {
         XCTAssertEqual(draft.pendingBodies[rule.id], "unsaved")
     }
 
+    func testStateAndSearchFiltersCombineAcrossTwoHundredRulesWithoutChangingPriorityOrDrafts() {
+        let rules = (0..<200).map { index in
+            var rule = inlineRule()
+            rule.name = "Scenario \(index)"
+            rule.host = index.isMultiple(of: 2) ? "api.test" : "other.test"
+            rule.path = "/items/\(index)"
+            rule.method = "POST"
+            rule.status = index.isMultiple(of: 5) ? 500 : 200
+            rule.enabled = index.isMultiple(of: 3)
+            return rule
+        }
+        var draft = RuleWorkspaceDraft(rules: rules, selectedID: rules[0].id)
+        draft.setBody("unsaved body", for: rules[0].id)
+        XCTAssertEqual(draft.filtered("  API.TEST \n", state: .enabled).map(\.id),
+                       rules.enumerated().filter { $0.offset.isMultiple(of: 6) }.map(\.element.id))
+        XCTAssertEqual(draft.filtered("500", state: .disabled).map(\.id),
+                       rules.filter { $0.status == 500 && !$0.enabled }.map(\.id))
+        XCTAssertEqual(draft.filtered("  \n", state: .disabled).map(\.id), rules.filter { !$0.enabled }.map(\.id))
+        XCTAssertEqual(draft.filtered("post").count, 200)
+        XCTAssertEqual(draft.filtered("/items/199").map(\.id), [rules[199].id])
+        XCTAssertEqual(draft.filtered("Scenario 199").map(\.id), [rules[199].id])
+        XCTAssertTrue(draft.filtered("missing", state: .enabled).isEmpty)
+        XCTAssertEqual(draft.rules, rules)
+        XCTAssertEqual(draft.selectedID, rules[0].id)
+        XCTAssertEqual(draft.pendingBodies, [rules[0].id: "unsaved body"])
+    }
+
     func testInlineBodyRoundTripsWithoutEmbeddingBodyInControlPayload() throws {
         try withStore { store in
             let rule = inlineRule()

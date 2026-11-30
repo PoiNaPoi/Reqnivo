@@ -8,6 +8,7 @@ final class JSONFoldGutter: NSView {
     var onToggle: ((Int) -> Void)?
     var lineStarts: [Int] = [] { didSet { needsDisplay = true } }
     var lineNumbers: [Int] = [] { didSet { needsDisplay = true } }
+    var errorLine: Int? { didSet { if errorLine != oldValue { needsDisplay = true } } }
     private var buttons: [Int: NSButton] = [:]
     override var isFlipped: Bool { true }
     override var wantsDefaultClipping: Bool { true }
@@ -47,11 +48,18 @@ final class JSONFoldGutter: NSView {
             .foregroundColor: NSColor.secondaryLabelColor
         ]
         func drawNumber(_ index: Int, rect: NSRect) {
-            let label = "\(lineNumbers.count == lineStarts.count ? lineNumbers[index] : index + 1)" as NSString
-            let size = label.size(withAttributes: attributes)
+            let number = lineNumbers.count == lineStarts.count ? lineNumbers[index] : index + 1
+            let label = "\(number)" as NSString
+            var style = attributes
+            if number == errorLine { style[.foregroundColor] = NSColor.systemRed }
+            let size = label.size(withAttributes: style)
             let point = textView.convert(NSPoint(x: 0, y: rect.midY + origin.y), to: self)
+            if number == errorLine {
+                NSColor.systemRed.setFill()
+                NSRect(x: 0, y: point.y - rect.height / 2, width: 3, height: rect.height).fill()
+            }
             label.draw(at: NSPoint(x: bounds.maxX - size.width - 6, y: point.y - size.height / 2),
-                       withAttributes: attributes)
+                       withAttributes: style)
         }
         manager.enumerateLineFragments(forGlyphRange: glyphs) { [self] rect, _, _, range, _ in
             let character = manager.characterIndexForGlyph(at: range.location)
@@ -120,7 +128,9 @@ final class JSONPreviewContainer: NSView {
     let scrollView = NSScrollView()
     let textView: NSTextView
     let gutter: JSONFoldGutter
+    let validationLabel = NSTextField(labelWithString: "")
     private let gutterWidth: NSLayoutConstraint
+    private let validationHeight: NSLayoutConstraint
 
     override convenience init(frame frameRect: NSRect) {
         self.init(textView: NSTextView())
@@ -131,21 +141,29 @@ final class JSONPreviewContainer: NSView {
         self.textView = textView
         gutter = JSONFoldGutter(textView: textView)
         gutterWidth = gutter.widthAnchor.constraint(equalToConstant: 0)
+        validationHeight = validationLabel.heightAnchor.constraint(equalToConstant: 0)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
-        for view in [gutter, scrollView] {
+        validationLabel.font = .systemFont(ofSize: 11)
+        validationLabel.lineBreakMode = .byTruncatingTail
+        validationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        validationLabel.isHidden = true
+        for view in [gutter, scrollView, validationLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
             gutter.leadingAnchor.constraint(equalTo: leadingAnchor),
             gutter.topAnchor.constraint(equalTo: topAnchor),
-            gutter.bottomAnchor.constraint(equalTo: bottomAnchor), gutterWidth,
+            gutter.bottomAnchor.constraint(equalTo: validationLabel.topAnchor), gutterWidth,
             scrollView.leadingAnchor.constraint(equalTo: gutter.trailingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            scrollView.bottomAnchor.constraint(equalTo: validationLabel.topAnchor),
+            validationLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            validationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            validationLabel.bottomAnchor.constraint(equalTo: bottomAnchor), validationHeight
         ])
     }
 
@@ -162,5 +180,13 @@ final class JSONPreviewContainer: NSView {
         gutter.lineNumbers = lineNumbers
         gutter.lineStarts = lineStarts
         gutter.controls = controls
+    }
+
+    func setValidationMessage(_ message: String?, isError: Bool = false) {
+        validationHeight.constant = message == nil ? 0 : 24
+        validationLabel.isHidden = message == nil
+        validationLabel.stringValue = message ?? ""
+        validationLabel.toolTip = message
+        validationLabel.textColor = isError ? .systemRed : .secondaryLabelColor
     }
 }

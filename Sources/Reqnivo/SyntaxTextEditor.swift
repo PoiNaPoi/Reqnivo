@@ -1,6 +1,22 @@
 import AppKit
 import SwiftUI
 
+struct JSONDiagnostic: Equatable, Sendable {
+    struct Location: Equatable, Sendable {
+        let offset: Int
+        let line: Int
+        let column: Int
+    }
+
+    let message: String
+    let location: Location?
+
+    var summary: String {
+        guard let location else { return "Invalid JSON: \(message)" }
+        return "Invalid JSON at line \(location.line), column \(location.column): \(message)"
+    }
+}
+
 struct SyntaxTextEditor: NSViewRepresentable {
     enum Syntax: Sendable { case json, headers }
     nonisolated static let maximumHighlightedCharacters = 256 * 1024
@@ -22,6 +38,7 @@ struct SyntaxTextEditor: NSViewRepresentable {
         let highlights: [MessagePreview.Highlight]
         let regions: [JSONFoldRegion]
         let lineStarts: [Int]
+        let diagnostic: JSONDiagnostic?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -109,10 +126,58 @@ struct SyntaxTextEditor: NSViewRepresentable {
         return starts
     }
 
+    nonisolated static func validationIssue(in text: String) -> JSONDiagnostic? {
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        let data = Data(text.utf8)
+        do {
+            _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        } catch {
+            let failure = error as NSError
+            let message = (failure.userInfo[NSDebugDescriptionErrorKey] as? String ?? error.localizedDescription)
+                .replacingOccurrences(of: "\\s+around line [0-9]+, column [0-9]+\\.?$", with: "", options: .regularExpression)
+            // Foundation reports byte offsets; the editor and gutter use UTF-16.
+            let offset = (failure.userInfo["NSJSONSerializationErrorIndex"] as? Int).flatMap { byteOffset -> Int? in
+                guard (0...data.count).contains(byteOffset) else { return nil }
+                return String(decoding: data.prefix(byteOffset), as: UTF8.self).utf16.count
+            }
+            return diagnostic(message, at: offset, in: text)
+        }
+        // Foundation accepts trailing commas, but they are not valid JSON.
+        var quoted = false
+        var escaped = false
+        var previous: (unit: UInt16, offset: Int)?
+        for (offset, unit) in text.utf16.enumerated() {
+            if quoted {
+                if escaped { escaped = false }
+                else if unit == 92 { escaped = true }
+                else if unit == 34 { quoted = false }
+                continue
+            }
+            if [UInt16(32), 9, 10, 13].contains(unit) { continue }
+            if (unit == 125 || unit == 93), let previous, previous.unit == 44 {
+                return diagnostic("Remove the trailing comma before the closing bracket.", at: previous.offset, in: text)
+            }
+            if unit == 34 { quoted = true }
+            previous = (unit, offset)
+        }
+        return nil
+    }
+
+    nonisolated private static func diagnostic(_ message: String, at offset: Int?, in text: String) -> JSONDiagnostic {
+        let location = offset.map { offset in
+            let bounded = min(offset, text.utf16.count)
+            let starts = lineStarts(in: text)
+            let line = starts.lastIndex(where: { $0 <= bounded }) ?? 0
+            return JSONDiagnostic.Location(offset: bounded, line: line + 1, column: bounded - starts[line] + 1)
+        }
+        return JSONDiagnostic(message: message, location: location)
+    }
+
     nonisolated private static func analyze(_ text: String, syntax: Syntax) -> Analysis {
         Analysis(highlights: highlight(text, syntax: syntax),
                  regions: syntax == .json ? JSONFolding.regions(in: text) : [],
-                 lineStarts: syntax == .json ? lineStarts(in: text) : [])
+                 lineStarts: syntax == .json ? lineStarts(in: text) : [],
+                 diagnostic: syntax == .json ? validationIssue(in: text) : nil)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -165,12 +230,14 @@ struct SyntaxTextEditor: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange,
                       replacementString: String?) -> Bool {
-            (textView as? JSONEditorTextView)?.prepareForEditing()
+            (textView as? JSONEditorTextView)?.prepareForEditing(in: affectedCharRange)
             return true
         }
 
         private func scheduleHighlight(_ view: JSONEditorTextView) {
             highlightTask?.cancel()
+            view.updateEditingStructure()
+            view.beginValidation()
             let syntax = parent.syntax
             highlightTask = Task { @MainActor [weak view] in
                 do { try await Task.sleep(for: .milliseconds(150)) }
@@ -189,6 +256,7 @@ struct SyntaxTextEditor: NSViewRepresentable {
                                                  forCharacterRange: highlight.range)
                 }
                 view.updateStructure(regions: analysis.regions, lineStarts: analysis.lineStarts)
+                view.updateValidation(analysis.diagnostic)
                 view.editorContainer?.layoutSubtreeIfNeeded()
             }
         }
