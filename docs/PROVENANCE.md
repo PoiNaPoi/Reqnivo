@@ -18,7 +18,7 @@ assign their copyright to Reqnivo or replace their distribution requirements.
 | Material | Evidence and boundary |
 | --- | --- |
 | `Sources/Reqnivo/` and project tests | Project source under MIT. The owner's distribution-rights declaration covers it; this is not proof of independent authorship of every line. |
-| `Sources/Reqnivo/MapLocalTransfer.swift` | Parses supported exported Map Local data into Reqnivo rules. Tests use synthetic data and an optional owner-provided export. This does not independently establish how the format was learned. |
+| `Sources/Reqnivo/Features/Rules/MapLocalTransfer.swift` | Parses supported exported Map Local data into Reqnivo rules. Tests use synthetic data and an optional owner-provided export. This does not independently establish how the format was learned. |
 | `images/Reqnivo-icon.png` | Canonical icon input used by `scripts/build-app.sh`. AI-generated Reqnivo artwork selected by the owner on 2026-11-10 to replace the previous project artwork. Creation references and prompts are retained in the design conversation outside this repository. |
 | `Sources/Reqnivo/Resources/Reqnivo.icns` | Generated icon; `scripts/build-app.sh` regenerates it from the canonical PNG. |
 | `Sources/Reqnivo/Resources/install-certificate.dex` | Android certificate helper. Source is `scripts/android/InstallCertificate.java`; build recipe is `scripts/build-certificate-helper.sh`. A byte-identical DEX rebuild was not part of this provenance review. |
