@@ -53,23 +53,66 @@ final class JSONEditorTextView: NSTextView {
     weak var editorContainer: JSONPreviewContainer?
     private(set) var regions: [JSONFoldRegion] = []
     private(set) var collapsed: Set<Int> = []
+    private(set) var validationIssue: JSONDiagnostic?
     private var lineStarts = [0]
+    private var pendingEditRange: NSRange?
+    private var indexedLength = 0
+    private var structureNeedsRefresh = false
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let offset = validationIssue?.location?.offset, let manager = layoutManager,
+              let container = textContainer else { return }
+        let fragment: NSRect
+        if offset == (string as NSString).length, manager.extraLineFragmentTextContainer === container {
+            fragment = manager.extraLineFragmentRect
+        } else {
+            guard manager.numberOfGlyphs > 0 else { return }
+            let glyph = manager.glyphIndexForCharacter(at: min(offset, (string as NSString).length - 1))
+            fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        let highlight = NSRect(x: 0, y: fragment.minY + textContainerOrigin.y,
+                               width: bounds.width, height: fragment.height).intersection(rect)
+        NSColor.systemRed.withAlphaComponent(0.12).setFill()
+        highlight.fill()
+    }
+
+    func beginValidation() {
+        validationIssue = nil
+        editorContainer?.gutter.errorLine = nil
+        editorContainer?.setValidationMessage(jsonEditingEnabled ? "Checking JSON…" : nil)
+        setAccessibilityHelp(nil)
+        needsDisplay = true
+    }
+
+    func updateValidation(_ issue: JSONDiagnostic?) {
+        validationIssue = issue
+        editorContainer?.gutter.errorLine = issue?.location?.line
+        let status = string.allSatisfy(\.isWhitespace) ? "Empty body" : "Valid JSON"
+        editorContainer?.setValidationMessage(jsonEditingEnabled ? (issue?.summary ?? status) : nil, isError: issue != nil)
+        setAccessibilityHelp(issue?.summary)
+        needsDisplay = true
+    }
 
     func updateStructure(regions: [JSONFoldRegion], lineStarts: [Int]) {
         self.regions = regions
         self.lineStarts = lineStarts
+        structureNeedsRefresh = false
         collapsed.formIntersection(regions.map(\.opening))
         refreshFolds()
     }
 
     func toggleFold(_ id: Int) {
-        guard regions.contains(where: { $0.opening == id }), !hasMarkedText() else { return }
+        guard !hasMarkedText() else { return }
+        refreshStructureIfNeeded()
+        guard regions.contains(where: { $0.opening == id }) else { return }
         if !collapsed.insert(id).inserted { collapsed.remove(id) }
         refreshFolds()
     }
 
     func collapseAll() {
         guard !hasMarkedText() else { return }
+        refreshStructureIfNeeded()
         collapsed = Set(regions.map(\.opening))
         refreshFolds()
     }
@@ -79,10 +122,38 @@ final class JSONEditorTextView: NSTextView {
         refreshFolds()
     }
 
-    func prepareForEditing() {
+    func prepareForEditing(in range: NSRange? = nil) {
         if !collapsed.isEmpty { expandAll() }
-        regions = []
-        editorContainer?.setFoldControls([], lineStarts: jsonEditingEnabled ? lineStarts : [])
+        pendingEditRange = range
+    }
+
+    func updateEditingStructure() {
+        lineStarts = jsonEditingEnabled ? SyntaxTextEditor.lineStarts(in: string) : []
+        let length = (string as NSString).length
+        if jsonEditingEnabled, let edit = pendingEditRange {
+            let delta = length - indexedLength
+            var line = 0
+            // Keep existing controls visible while the full parse is pending.
+            regions = regions.compactMap { region in
+                guard !NSLocationInRange(region.opening, edit), !NSLocationInRange(region.closing, edit) else { return nil }
+                let opening = region.opening >= NSMaxRange(edit) ? region.opening + delta : region.opening
+                let closing = region.closing >= NSMaxRange(edit) ? region.closing + delta : region.closing
+                while line + 1 < lineStarts.count, lineStarts[line + 1] <= opening { line += 1 }
+                return JSONFoldRegion(opening: opening, closing: closing, line: line)
+            }
+            structureNeedsRefresh = true
+        } else {
+            regions = jsonEditingEnabled ? JSONFolding.regions(in: string) : []
+            structureNeedsRefresh = false
+        }
+        pendingEditRange = nil
+        indexedLength = length
+        refreshFolds()
+    }
+
+    private func refreshStructureIfNeeded() {
+        guard structureNeedsRefresh else { return }
+        updateStructure(regions: JSONFolding.regions(in: string), lineStarts: lineStarts)
     }
 
     private func refreshFolds() {

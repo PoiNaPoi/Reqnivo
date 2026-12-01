@@ -47,11 +47,13 @@ struct ReqnivoApp: App {
             if updateController.isBlocked { UpdateBlockedSecondaryView(updateController: updateController) }
             else { RulesView(model: model, kind: .mapLocal) }
         }
+        .defaultSize(width: 1120, height: 760)
         .windowResizability(.contentSize)
         Window("Breakpoint Rules", id: "breakpoint-rules") {
             if updateController.isBlocked { UpdateBlockedSecondaryView(updateController: updateController) }
             else { RulesView(model: model, kind: .breakpoint) }
         }
+        .defaultSize(width: 1120, height: 760)
         .windowResizability(.contentSize)
         Window("Paused Traffic", id: "paused-traffic") {
             if updateController.isBlocked { UpdateBlockedSecondaryView(updateController: updateController) }

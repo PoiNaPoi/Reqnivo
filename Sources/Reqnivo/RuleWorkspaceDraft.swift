@@ -1,5 +1,19 @@
 import Foundation
 
+enum RuleStateFilter: String, CaseIterable {
+    case all = "All"
+    case enabled = "Enabled"
+    case disabled = "Disabled"
+
+    func includes(_ rule: DebugRule) -> Bool {
+        switch self {
+        case .all: return true
+        case .enabled: return rule.enabled
+        case .disabled: return !rule.enabled
+        }
+    }
+}
+
 struct RuleWorkspaceDraft {
     var rules: [DebugRule] = []
     var selectedID: String?
@@ -16,11 +30,12 @@ struct RuleWorkspaceDraft {
         textBodies.filter { dirtyBodyIDs.contains($0.key) }
     }
 
-    func filtered(_ search: String) -> [DebugRule] {
-        guard !search.isEmpty else { return rules }
+    func filtered(_ search: String, state: RuleStateFilter = .all) -> [DebugRule] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return rules.filter {
-            "\($0.name) \($0.method) \($0.host) \($0.path) \($0.urlPattern ?? "") \($0.status)"
-                .localizedCaseInsensitiveContains(search)
+            state.includes($0) && (query.isEmpty ||
+                "\($0.name) \($0.method) \($0.host) \($0.path) \($0.urlPattern ?? "") \($0.status)"
+                    .localizedCaseInsensitiveContains(query))
         }
     }
 

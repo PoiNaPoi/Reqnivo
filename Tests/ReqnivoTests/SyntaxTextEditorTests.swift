@@ -5,6 +5,171 @@ import XCTest
 
 @MainActor
 final class SyntaxTextEditorTests: XCTestCase {
+    func testFoldButtonsRemainVisibleDuringTypingBeforeDelayedAnalysis() async throws {
+        var text = "{\n  \"value\": \"text\",\n  \"nested\": {\n    \"next\": 2\n  }\n}"
+        let host = NSHostingController(rootView: SyntaxTextEditor(
+            text: Binding(get: { text }, set: { text = $0 }), syntax: .json))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = host
+        window.setContentSize(NSSize(width: 500, height: 300))
+        defer { window.contentViewController = nil }
+        host.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(350))
+        host.view.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(textViews(in: host.view).first as? JSONEditorTextView)
+        let gutter = try XCTUnwrap(editor.editorContainer?.gutter)
+        let rootButton = try XCTUnwrap(gutter.subviews.compactMap { $0 as? NSButton }.first { $0.tag == 0 })
+        let iconRect = NSRect(x: 0, y: 0, width: 24, height: gutter.bounds.height)
+        let originalIcons = try pixels(in: iconRect, of: gutter)
+        for character in ["a", "b", "c"] {
+            let value = (editor.string as NSString).range(of: "text")
+            editor.insertText(character, replacementRange: NSRange(location: NSMaxRange(value), length: 0))
+            host.view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(gutter.controls.count, 2, "Existing fold controls must not disappear during analysis")
+            XCTAssertTrue(gutter.subviews.contains { $0 === rootButton },
+                          "Typing must not remove and recreate the root fold button")
+            XCTAssertEqual(editor.regions, JSONFolding.regions(in: text),
+                           "Fold anchors must follow edits before the delayed parse")
+            XCTAssertEqual(try pixels(in: iconRect, of: gutter), originalIcons,
+                           "Fold icons must stay drawn while typing within a line")
+        }
+        editor.breakUndoCoalescing()
+        editor.insertText("\n", replacementRange: NSRange(location: (text as NSString).range(of: "  \"nested\"").location, length: 0))
+        host.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.regions, JSONFolding.regions(in: text), "Newlines must move fold anchors immediately")
+        editor.breakUndoCoalescing()
+        editor.undoManager?.undo()
+        host.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.regions, JSONFolding.regions(in: text), "Undo must restore the correct fold anchors")
+        let nested = try XCTUnwrap(gutter.subviews.compactMap { $0 as? NSButton }.first { $0.tag != 0 })
+        let beforeFolding = text
+        nested.performClick(nil)
+        XCTAssertEqual(editor.collapsed, [nested.tag], "Fold controls must work even before delayed analysis finishes")
+        XCTAssertEqual(editor.string, beforeFolding)
+        editor.expandAll()
+        editor.insertText("\"", replacementRange: NSRange(location: 1, length: 0))
+        let malformed = text
+        rootButton.performClick(nil)
+        XCTAssertTrue(editor.collapsed.isEmpty, "A pending control must not fold stale ranges after a structural edit")
+        XCTAssertEqual(editor.regions, JSONFolding.regions(in: text))
+        XCTAssertEqual(editor.string, malformed)
+    }
+
+    func testLineNumbersRemainDrawnDuringTypingBeforeDelayedAnalysis() async throws {
+        var text = "{\n  \"value\": \"text\",\n  \"next\": 2\n}"
+        let host = NSHostingController(rootView: SyntaxTextEditor(
+            text: Binding(get: { text }, set: { text = $0 }), syntax: .json))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = host
+        window.setContentSize(NSSize(width: 500, height: 300))
+        defer { window.contentViewController = nil }
+        host.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(350))
+        host.view.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(textViews(in: host.view).first as? JSONEditorTextView)
+        let gutter = try XCTUnwrap(editor.editorContainer?.gutter)
+        let numberRect = NSRect(x: gutter.bounds.maxX - 30, y: 0, width: 30, height: gutter.bounds.height)
+        let originalNumbers = try pixels(in: numberRect, of: gutter)
+        for character in ["a", "b", "c"] {
+            let value = (editor.string as NSString).range(of: "text")
+            editor.insertText(character, replacementRange: NSRange(location: NSMaxRange(value), length: 0))
+            host.view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(gutter.lineStarts, SyntaxTextEditor.lineStarts(in: text),
+                           "Line offsets must update in the same edit, not after the analysis debounce")
+            XCTAssertEqual(try pixels(in: numberRect, of: gutter), originalNumbers,
+                           "Typing within a line must not make subsequent line numbers disappear")
+        }
+    }
+
+    func testJSONValidationReportsTheOriginalUnicodeLineAndColumnAndRejectsTrailingCommas() throws {
+        let text = "{\r\n  \"name\": \"สวัสดี 😀\",\r\n  \"next\": ]\r\n}"
+        let issue = try XCTUnwrap(SyntaxTextEditor.validationIssue(in: text))
+        XCTAssertEqual(issue.location?.offset, (text as NSString).range(of: "]").location)
+        XCTAssertEqual(issue.location?.line, 3)
+        XCTAssertEqual(issue.location?.column, 11)
+        for invalid in ["{\n  \"x\": 1,\n}", "[\n  1,\n]"] {
+            let trailing = try XCTUnwrap(SyntaxTextEditor.validationIssue(in: invalid))
+            XCTAssertEqual(trailing.location?.line, 2)
+            XCTAssertEqual(trailing.location?.offset, (invalid as NSString).range(of: ",").location)
+            XCTAssertTrue(trailing.message.contains("trailing comma"))
+        }
+        let missingComma = "{\n  \"a\": 1\n  \"b\": 2\n}"
+        XCTAssertEqual(SyntaxTextEditor.validationIssue(in: missingComma)?.location?.line, 3)
+        XCTAssertNotNil(SyntaxTextEditor.validationIssue(in: #"{"x":"bad\q"}"#))
+        XCTAssertNotNil(SyntaxTextEditor.validationIssue(in: "{\n  \"x\":"))
+        for valid in [
+            "", " \r\n\t", #"{"id":123456789012345678901234567890,"decimal":1.2300e+04}"#,
+            #"{"text":"comma,} and quote\"","nested":[true,false,null]}"#, #""string fragment""#, "123"
+        ] {
+            XCTAssertNil(SyntaxTextEditor.validationIssue(in: valid), valid)
+        }
+    }
+
+    func testLiveJSONValidationHighlightsTheErrorLineAndClearsItWithoutChangingTheDraft() async throws {
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            var text = "{\n  \"name\": \"สวัสดี 😀\",\n  \"next\": ]\n}"
+            let host = NSHostingController(rootView: SyntaxTextEditor(
+                text: Binding(get: { text }, set: { text = $0 }), syntax: .json))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentViewController = host
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(NSSize(width: 500, height: 300))
+            defer { window.contentViewController = nil }
+            host.view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(350))
+            host.view.layoutSubtreeIfNeeded()
+            let editor = try XCTUnwrap(textViews(in: host.view).first as? JSONEditorTextView)
+            let container = try XCTUnwrap(editor.editorContainer)
+            XCTAssertEqual(editor.validationIssue?.location?.line, 3)
+            XCTAssertEqual(container.gutter.errorLine, 3)
+            XCTAssertTrue(container.validationLabel.stringValue.contains("line 3, column 11"))
+            XCTAssertEqual(editor.accessibilityHelp(), editor.validationIssue?.summary)
+            let invalid = text
+            XCTAssertEqual(editor.string, invalid, "Validation must not rewrite a deliberately malformed mock body")
+            func lineColor() throws -> NSColor {
+                let manager = try XCTUnwrap(editor.layoutManager)
+                manager.ensureLayout(for: try XCTUnwrap(editor.textContainer))
+                let lineStart = SyntaxTextEditor.lineStarts(in: editor.string)[2]
+                let glyph = manager.glyphIndexForCharacter(at: lineStart)
+                let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let rect = NSRect(x: editor.visibleRect.maxX - 40,
+                                  y: fragment.midY + editor.textContainerOrigin.y, width: 1, height: 1)
+                let bitmap = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: rect))
+                editor.cacheDisplay(in: rect, to: bitmap)
+                return try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+            }
+            let errorColor = try lineColor()
+            XCTAssertGreaterThan(errorColor.redComponent, errorColor.greenComponent + 0.03,
+                                 "The entire invalid line must have a visible red tint in \(appearance)")
+            window.makeFirstResponder(editor)
+            editor.insertText("2", replacementRange: (editor.string as NSString).range(of: "]"))
+            let selection = editor.selectedRange()
+            try await Task.sleep(for: .milliseconds(350))
+            host.view.layoutSubtreeIfNeeded()
+            XCTAssertNil(editor.validationIssue)
+            XCTAssertNil(container.gutter.errorLine)
+            XCTAssertEqual(container.validationLabel.stringValue, "Valid JSON")
+            XCTAssertEqual(editor.selectedRange(), selection)
+            XCTAssertTrue(window.firstResponder === editor)
+            XCTAssertEqual(editor.string, text)
+            let validColor = try lineColor()
+            XCTAssertEqual(validColor.redComponent, validColor.greenComponent, accuracy: 0.02)
+            editor.undoManager?.undo()
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertEqual(text, invalid)
+            XCTAssertEqual(editor.validationIssue?.location?.line, 3)
+            host.rootView = SyntaxTextEditor(text: Binding(get: { text }, set: { text = $0 }), syntax: .headers)
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertTrue(textViews(in: host.view).first === editor)
+            XCTAssertNil(editor.validationIssue)
+            XCTAssertNil(container.gutter.errorLine)
+            XCTAssertTrue(container.validationLabel.isHidden, "Headers must not be validated as JSON")
+        }
+    }
+
     func testLongHeadersAndBodyScrollHorizontallyWithoutWrappingAfterEditing() async throws {
         for syntax in [SyntaxTextEditor.Syntax.headers, .json] {
             let value = String(repeating: "ข้อความยาว https://example.test/path/ ", count: 40)
@@ -319,5 +484,11 @@ final class SyntaxTextEditorTests: XCTestCase {
         view.subviews.flatMap { child in
             (child as? NSTextView).map { [$0] } ?? textViews(in: child)
         }
+    }
+
+    private func pixels(in rect: NSRect, of view: NSView) throws -> Data {
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+        view.cacheDisplay(in: rect, to: bitmap)
+        return Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh)
     }
 }
